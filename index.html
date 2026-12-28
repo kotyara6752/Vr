@@ -5,48 +5,58 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VR руки</title>
 <style>
-body{margin:0;background:#000;color:#fff;font-family:sans-serif}
+body{margin:0;background:#000;color:#fff;font-family:sans-serif;overflow:hidden}
 canvas{display:block}
-#start{position:fixed;inset:0;margin:auto;width:220px;height:80px;font-size:24px}
+#setup{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px}
+#setup input{width:80%;font-size:14px;padding:8px}
+#start{width:200px;height:56px;font-size:22px}
 #msg{position:fixed;top:8px;left:8px;right:8px}
-#link{position:fixed;left:5%;right:5%;bottom:10%;font-size:16px;padding:10px}
 .eye{position:fixed;top:0;width:50%;height:100%;overflow:hidden;pointer-events:none}
-.win{position:absolute;left:0;top:0;width:400px;height:225px;transform-origin:0 0;display:none;background:#000;outline:5px solid #ddd}
-.win iframe{width:400px;height:225px;border:0;background:#fff}
-#over{position:fixed;left:0;top:0;pointer-events:none}
+.yt{position:absolute;left:0;top:0;width:400px;height:225px;transform-origin:0 0;visibility:hidden}
+.yt iframe{width:400px;height:225px;border:0}
+#over{position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<button id="start">Старт</button>
-<div id="msg"></div>
-<input id="link" placeholder="Посилання на відео YouTube (необов'язково)">
-<div class="eye" style="left:0"><div class="win yt"><div id="yt0"></div></div><div class="win web"><iframe></iframe></div></div>
-<div class="eye" style="left:50%"><div class="win yt"><div id="yt1"></div></div><div class="win web"><iframe></iframe></div></div>
+<div class="eye" style="left:0"><div class="yt"><div id="yt0"></div></div></div>
+<div class="eye" style="left:50%"><div class="yt"><div id="yt1"></div></div></div>
 <canvas id="over"></canvas>
+<div id="setup">
+  <input id="link" placeholder="Посилання на відео YouTube (необов'язково)">
+  <input id="apikey" placeholder="Ключ YouTube API для пошуку (необов'язково)">
+  <button id="start">Старт</button>
+</div>
+<div id="msg"></div>
 <script type="module">
 const c = document.getElementById('c'), g = c.getContext('2d');
+const over = document.getElementById('over'), o = over.getContext('2d');
 const msg = document.getElementById('msg'), btn = document.getElementById('start');
+const link = document.getElementById('link'), apikey = document.getElementById('apikey');
 const video = document.createElement('video');
 video.muted = true; video.playsInline = true;
 const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-let tracker, hand = null, last = 0, lastVideo = -1;
-const cube = { x: 0.5, y: 0.55 };   // позиція в кадрі, 0..1
-const menu = { x: 0.5, y: 0.87 };  // смужка меню, теж стоїть у просторі
-const ytWin = { x: 0.25, y: 0.3 }, webWin = { x: 0.75, y: 0.3 };  // вікна збоку
-const over = document.getElementById('over'), o2 = over.getContext('2d');
-let cursor = null, offset = null, webOn = false;
+try { apikey.value = localStorage.ytKey || ''; } catch {}
+
+let tracker, target = null, hand = null, cursor = null, offset = null;
+let pinch = false, grab = null, last = 0, lastVideo = -1, lastSeen = 0;
+const cube = { x: 0.5, y: 0.55 };
+const menu = { x: 0.5, y: 0.9 };
+const yt  = { kind: 'yt',  x: 0.5, y: 0.33, s: 1, on: false, query: '', results: [], status: '', playing: false };
+const web = { kind: 'web', x: 0.5, y: 0.33, s: 1, on: false, query: '', results: [], status: '', lines: null, page: 0 };
+let menuOpen = false, typing = null, lang = 'uk', firstVideo = '';
 const clamp = v => Math.max(-0.3, Math.min(1.3, v));
 
 btn.onclick = async () => {
   btn.disabled = true;
+  firstVideo = parseId(link.value) || '';
+  try { localStorage.ytKey = apikey.value.trim(); } catch {}
   try {
     document.documentElement.requestFullscreen?.()
       .then(() => screen.orientation.lock?.('landscape')).catch(() => {});
     msg.textContent = 'Вмикаю камеру...';
-    const stream = await navigator.mediaDevices.getUserMedia({
+    video.srcObject = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment', width: { ideal: 320 }, height: { ideal: 240 } } });
-    video.srcObject = stream;
     await video.play();
     msg.textContent = 'Завантажую трекер рук...';
     const { FilesetResolver, HandLandmarker } = await import(CDN + '/vision_bundle.mjs');
@@ -56,18 +66,12 @@ btn.onclick = async () => {
         modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
         delegate
       },
-      runningMode: 'VIDEO',
-      numHands: 1,
-      minHandDetectionConfidence: 0.4,
-      minHandPresenceConfidence: 0.4,
-      minTrackingConfidence: 0.4
+      runningMode: 'VIDEO', numHands: 1,
+      minHandDetectionConfidence: 0.4, minHandPresenceConfidence: 0.4, minTrackingConfidence: 0.4
     });
-    // відеочіп (GPU) зазвичай швидший; якщо не вийде, беремо процесор
     tracker = await make('GPU').catch(() => make('CPU'));
     msg.textContent = '';
-    videoId = parseId(link.value) || videoId;
-    link.remove();
-    btn.remove();
+    document.getElementById('setup').remove();
     requestAnimationFrame(loop);
   } catch (e) {
     msg.textContent = 'Помилка: ' + e.message;
@@ -75,15 +79,11 @@ btn.onclick = async () => {
   }
 };
 
-// кістки: пари номерів точок руки
-const BONES = [
-  [0,1],[1,2],[2,3],[3,4],
-  [0,5],[5,6],[6,7],[7,8],
-  [5,9],[9,10],[10,11],[11,12],
-  [9,13],[13,14],[14,15],[15,16],
-  [13,17],[17,18],[18,19],[19,20],[0,17]
-];
-let target = null, pinch = false, grab = null;
+// розміри половини екрана (одне око) і кадру камери на ній
+function view() {
+  const w = innerWidth / 2, h = w * video.videoHeight / video.videoWidth;
+  return { w, h, top: (innerHeight - h) / 2 };
+}
 
 // РУХ КАМЕРИ: порівнюємо маленькі чорно-білі кадри (гіроскоп не потрібен)
 const MW = 80, MH = 60, R = 8;
@@ -135,10 +135,10 @@ function trackCamera() {
     skip = { x0: Math.min(...xs) - 4, x1: Math.max(...xs) + 4, y0: Math.min(...ys) - 4, y1: Math.max(...ys) + 4 };
   }
   const shift = findShift(key, cur, skip);
-  for (const o of [cube, menu, ytWin, webWin])
-    if (grab?.obj !== o) {
-      o.x = clamp(o.x + (shift.x - prevShift.x) / MW);
-      o.y = clamp(o.y + (shift.y - prevShift.y) / MH);
+  for (const it of [cube, menu, yt, web])
+    if (grab?.obj !== it) {
+      it.x = clamp(it.x + (shift.x - prevShift.x) / MW);
+      it.y = clamp(it.y + (shift.y - prevShift.y) / MH);
     }
   prevShift = shift;
   if (Math.hypot(shift.x, shift.y) > 3) {
@@ -146,66 +146,32 @@ function trackCamera() {
   }
 }
 
-// МЕНЮ: кнопки натискаються щипком
-let menuOpen = false, videoId = 'M7lc1UVf-VE', players = null, ytOn = false, lastSeen = 0;
-const link = document.getElementById('link');
-const boxes = document.querySelectorAll('.yt');
+// кістки: пари номерів точок руки
+const BONES = [
+  [0,1],[1,2],[2,3],[3,4],
+  [0,5],[5,6],[6,7],[7,8],
+  [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],
+  [13,17],[17,18],[18,19],[19,20],[0,17]
+];
+
+// ---------- YouTube ----------
+let players = null, ready = 0, wanted = '';
 
 function parseId(text) {
   const m = text.match(/(?:v=|youtu\.be\/|shorts\/|live\/|embed\/)([\w-]{11})/);
   return m && m[1];
 }
 
-// іконки в один ряд над смужкою
-function buttons() {
-  if (!menuOpen) return [];
-  const at = (dx, icon, run) => ({ icon, run, x: menu.x + dx, y: menu.y - 0.14 });
-  return [
-    at(-0.18, 'video', toggleYouTube),
-    at(-0.06, 'web', toggleWeb),
-    at(0.06, 'pause', pauseYouTube),
-    at(0.18, 'home', () => {
-      cube.x = 0.5; cube.y = 0.55; ytWin.x = 0.25; webWin.x = 0.75; ytWin.y = webWin.y = 0.3;
-    })
-  ];
-}
-
-function toggleWeb() {
-  webOn = !webOn;
-  document.querySelectorAll('.web').forEach(b => {
-    b.style.display = webOn ? 'block' : 'none';
-    const f = b.firstElementChild;
-    if (webOn && !f.src) f.src = 'https://www.google.com/webhp?igu=1';
-  });
-}
-
-// вікна стоять у просторі разом із кубом
-function placeWindows() {
-  const half = innerWidth / 2, w = half, h = half * video.videoHeight / video.videoWidth;
-  const top = (innerHeight - h) / 2, scale = w * 0.44 / 400;
-  for (const [sel, o] of [['.yt', ytWin], ['.web', webWin]])
-    document.querySelectorAll(sel).forEach((b, eye) => {
-      const x = o.x * w - 200 * scale + (eye ? -2 : 2), y = top + o.y * h - 112.5 * scale;
-      b.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
-    });
-}
-
-// чи потрапляє точка у вікно
-function inWindow(p, o) {
-  const tall = 0.44 * 9 / 16 * video.videoWidth / video.videoHeight;
-  return Math.abs(p.x - o.x) < 0.23 && Math.abs(p.y - o.y) < tall / 2 + 0.04;
-}
-
-function toggleYouTube() {
-  ytOn = !ytOn;
-  boxes.forEach(b => b.style.display = ytOn ? 'block' : 'none');
-  if (players) { players.forEach(p => ytOn ? p.playVideo?.() : p.pauseVideo?.()); return; }
-  if (!ytOn) return;
+function play(id) {
+  wanted = id; yt.playing = true; yt.status = '';
+  if (players) { if (ready === 2) players.forEach(p => p.loadVideoById(id)); return; }
+  players = [];
   window.onYouTubeIframeAPIReady = () => {
     players = [0, 1].map(eye => new YT.Player('yt' + eye, {
-      videoId,
+      videoId: wanted,
       playerVars: { autoplay: 1, controls: 0, playsinline: 1, mute: eye },
-      events: { onReady: e => { if (ytOn) e.target.playVideo(); } }
+      events: { onReady: () => { if (++ready === 2) players.forEach(p => p.loadVideoById(wanted)); } }
     }));
   };
   const tag = document.createElement('script');
@@ -213,33 +179,189 @@ function toggleYouTube() {
   document.head.append(tag);
 }
 
-function pauseYouTube() {
-  if (!players || !ytOn) return;
-  const playing = players[0].getPlayerState?.() === 1;
-  players.forEach(p => playing ? p.pauseVideo?.() : p.playVideo?.());
+function pauseVideo(toggle) {
+  if (ready < 2) return;
+  const playing = players[0].getPlayerState() === 1;
+  players.forEach(p => toggle && !playing ? p.playVideo() : p.pauseVideo());
 }
 
+const decode = t => new DOMParser().parseFromString(t, 'text/html').documentElement.textContent;
+
+// ---------- пошук ----------
+async function search(win) {
+  const q = encodeURIComponent(win.query.trim());
+  if (!q) return;
+  win.status = 'Шукаю...'; win.results = [];
+  try {
+    if (win === yt) {
+      pauseVideo(false); yt.playing = false;
+      const key = apikey.value.trim();
+      if (!key) { yt.status = 'Для пошуку потрібен ключ YouTube API'; return; }
+      const r = await (await fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=4&q=' + q + '&key=' + encodeURIComponent(key))).json();
+      if (r.error) throw new Error(r.error.message);
+      yt.results = r.items.map(i => ({ title: decode(i.snippet.title), run: () => play(i.id.videoId) }));
+    } else {
+      web.lines = null;
+      const site = /[а-яіїєґ]/i.test(win.query) ? 'uk' : 'en';
+      const api = `https://${site}.wikipedia.org/w/api.php?format=json&origin=*&action=query`;
+      const r = await (await fetch(api + '&list=search&srlimit=4&srsearch=' + q)).json();
+      web.results = r.query.search.map(i => ({ title: i.title, run: () => openPage(api, i.pageid) }));
+    }
+    win.status = win.results.length ? '' : 'Нічого не знайдено';
+  } catch (e) {
+    win.status = 'Помилка: ' + e.message;
+  }
+}
+
+async function openPage(api, id) {
+  web.status = 'Відкриваю...';
+  try {
+    const r = await (await fetch(api + '&prop=extracts&explaintext=1&pageids=' + id)).json();
+    web.lines = wrap(r.query.pages[id].extract, 338);
+    web.page = 0; web.status = '';
+  } catch (e) {
+    web.status = 'Помилка: ' + e.message;
+  }
+}
+
+function wrap(text, width) {
+  o.font = '17px sans-serif';
+  const lines = [];
+  for (const para of text.split('\n').filter(p => p.trim())) {
+    let line = '';
+    for (const word of para.split(' ')) {
+      if (line && o.measureText(line + ' ' + word).width > width) { lines.push(line); line = word; }
+      else line = line ? line + ' ' + word : word;
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+// ---------- елементи на екрані ----------
+const KEYS = {
+  uk: ['йцукенгшщзхї', 'фівапролджєґ', 'ячсмитьбю’'],
+  en: ['qwertyuiop', 'asdfghjkl', 'zxcvbnm']
+};
+
+function press(key) {
+  if (key === '⌫') typing.query = typing.query.slice(0, -1);
+  else if (key === 'мова') lang = lang === 'uk' ? 'en' : 'uk';
+  else if (key === 'Знайти') { search(typing); typing = null; }
+  else if (key === '✕') typing = null;
+  else if (typing.query.length < 60) typing.query += key === 'пробіл' ? ' ' : key;
+}
+
+function windowUI(win, list) {
+  const { w, h, top } = view();
+  const W = w * 0.62 * win.s, H = W * 9 / 16, u = W / 400;
+  const x = win.x * w - W / 2, y = top + win.y * h - H / 2;
+  const depth = 3 * win.s;
+  const add = e => list.push({ depth, size: 17 * u, ...e });
+  const playing = win === yt && yt.playing;
+
+  if (!playing) {
+    add({ x, y, w: W, h: H, color: '#f4f4f4' });
+    add({ x: x + 6 * u, y: y + 6 * u, w: W - 12 * u, h: 32 * u, color: '#ddd', ink: '#000', left: true,
+          text: win.query || (win === yt ? 'Пошук відео...' : 'Пошук у Вікіпедії...'),
+          run: () => typing = win });
+    if (win === web && web.lines) {
+      web.lines.slice(web.page, web.page + 7).forEach((t, i) =>
+        add({ x: x + 6 * u, y: y + (42 + i * 22) * u, w: W - 50 * u, h: 22 * u, ink: '#000', left: true, text: t }));
+      const step = n => web.page = Math.max(0, Math.min(web.lines.length - 1, web.page + n));
+      add({ x: x + W - 40 * u, y: y + 44 * u, w: 36 * u, h: 50 * u, color: '#27c', text: '▲', run: () => step(-6) });
+      add({ x: x + W - 40 * u, y: y + 100 * u, w: 36 * u, h: 50 * u, color: '#27c', text: '▼', run: () => step(6) });
+      add({ x: x + W - 40 * u, y: y + 168 * u, w: 36 * u, h: 45 * u, color: '#555', text: '↩', run: () => web.lines = null });
+    } else {
+      win.results.forEach((r, i) =>
+        add({ x: x + 6 * u, y: y + (44 + i * 44) * u, w: W - 12 * u, h: 40 * u, color: '#fff', ink: '#000', left: true, text: r.title, run: r.run }));
+    }
+    if (win.status) add({ x, y: y + H - 30 * u, w: W, h: 28 * u, color: '#fc6', ink: '#000', size: 14 * u, text: win.status });
+  }
+
+  // панель під вікном: менше, перетягування, більше, закрити
+  const by = y + H + 6 * u, bh = 34 * u;
+  const size = k => win.s = Math.max(0.5, Math.min(1.7, win.s * k));
+  add({ x, y: by, w: 40 * u, h: bh, color: '#333', text: '−', run: () => size(0.85) });
+  add({ x: x + 46 * u, y: by, w: 40 * u, h: bh, color: '#333', text: '+', run: () => size(1.18) });
+  add({ x: x + 96 * u, y: by + 10 * u, w: playing ? 110 * u : 208 * u, h: 14 * u, color: '#fff', round: true, drag: win, pad: 12 * u });
+  if (playing) {
+    add({ x: x + 214 * u, y: by, w: 40 * u, h: bh, color: '#333', icon: 'pause', run: () => pauseVideo(true) });
+    add({ x: x + 260 * u, y: by, w: 54 * u, h: bh, color: '#333', text: '🔍', run: () => typing = yt });
+  }
+  add({ x: x + W - 40 * u, y: by, w: 40 * u, h: bh, color: '#c33', text: '✕', run: () => { win.on = false; if (win === yt) pauseVideo(false); } });
+}
+
+function keyboardUI(list) {
+  const { w, h, top } = view();
+  const add = (x, y, kw, kh, text, color = '#222') =>
+    list.push({ x: x * w, y: top + y * h, w: kw * w - 2, h: kh * h - 2, color, text, size: w * 0.042, depth: 3, run: () => press(text) });
+  list.push({ x: 0.03 * w, y: top + 0.43 * h, w: 0.94 * w, h: 0.09 * h, color: '#fff', ink: '#000', text: typing.query + '|', size: w * 0.042, depth: 3 });
+  const rows = KEYS[lang], kw = 0.94 / rows[0].length;
+  rows.forEach((row, r) => [...row].forEach((ch, i) =>
+    add(0.03 + (rows[0].length - row.length) * kw / 2 + i * kw, 0.53 + r * 0.115, kw, 0.115, ch)));
+  add(0.03, 0.875, 0.14, 0.115, 'мова', '#555');
+  add(0.17, 0.875, 0.34, 0.115, 'пробіл');
+  add(0.51, 0.875, 0.13, 0.115, '⌫', '#555');
+  add(0.64, 0.875, 0.22, 0.115, 'Знайти', '#283');
+  add(0.86, 0.875, 0.11, 0.115, '✕', '#c33');
+}
+
+function dockUI(list) {
+  const { w, h, top } = view();
+  const x = menu.x * w, y = top + menu.y * h, s = w * 0.095;
+  list.push({ x: x - w * 0.18, y: y - h * 0.025, w: w * 0.36, h: h * 0.05, color: '#fff', round: true, drag: menu, pad: 10, depth: 3 });
+  if (!menuOpen) return;
+  const open = win => { win.on = !win.on; menuOpen = false;
+    if (win.on) { win.x = 0.5; win.y = 0.33; }
+    if (win === yt) {
+      if (!yt.on) pauseVideo(false);
+      else if (firstVideo) { play(firstVideo); firstVideo = ''; }
+    } };
+  [['video', () => open(yt)], ['web', () => open(web)],
+   ['home', () => { cube.x = 0.5; cube.y = 0.55; menu.x = 0.5; menu.y = 0.9; yt.x = web.x = 0.5; yt.y = web.y = 0.33; menuOpen = false; }]
+  ].forEach(([name, run], i) =>
+    list.push({ x: x + (i - 1) * s * 1.3 - s / 2, y: y - h * 0.05 - s, w: s, h: s, icon: name, run, depth: 3 }));
+}
+
+function ui() {
+  const list = [];
+  for (const win of [web, yt]) if (win.on) windowUI(win, list);
+  if (typing && !typing.on) typing = null;
+  if (typing) keyboardUI(list); else dockUI(list);
+  return list;
+}
+
+// елемент під курсором (той, що намальований зверху)
+function under(list) {
+  if (!cursor) return null;
+  const { w, h, top } = view();
+  const px = cursor.x * w, py = top + cursor.y * h;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i], p = e.pad || 0;
+    if (px >= e.x - p && px <= e.x + e.w + p && py >= e.y - p && py <= e.y + e.h + p) return e;
+  }
+  return null;
+}
+
+// ---------- головний цикл ----------
 function loop(t) {
   requestAnimationFrame(loop);
   if (t - last > 50 && video.currentTime !== lastVideo) {
     last = t; lastVideo = video.currentTime;
     const found = tracker.detectForVideo(video, performance.now()).landmarks[0];
-    // якщо руку загубили на мить, не прибираємо її одразу
     if (found) { target = found; lastSeen = t; }
     else if (t - lastSeen > 300) target = null;
   }
   trackCamera();
   update();
-  placeWindows();
-  draw(t / 1000, pinch);
+  draw(t / 1000);
 }
 
 function update() {
   if (!target) { hand = null; cursor = null; offset = null; pinch = false; grab = null; return; }
-  // плавно рухаємо скелет до нового положення
   hand = hand
     ? hand.map((p, i) => {
-        // швидкий рух наздоганяємо одразу, дрібне тремтіння гасимо
         const k = Math.min(1, 0.35 + Math.hypot(target[i].x - p.x, target[i].y - p.y) * 8);
         return { x: p.x + (target[i].x - p.x) * k, y: p.y + (target[i].y - p.y) * k };
       })
@@ -251,99 +373,106 @@ function update() {
   const was = pinch;
   pinch = gap < palm * (was ? 0.5 : 0.33);
   const size = d(hand[0], hand[9]) || 0.1;
-  // відступ від долоні запам'ятовуємо, лише поки пальці широко розведені
+  // курсор прив'язаний до долоні, тому згинання пальців його не рухає
   if (!offset || gap > palm * 0.7)
     offset = { x: ((hand[4].x + hand[8].x) / 2 - hand[5].x) / size, y: ((hand[4].y + hand[8].y) / 2 - hand[5].y) / size };
   cursor = { x: hand[5].x + offset.x * size, y: hand[5].y + offset.y * size };
-  const point = cursor;
-  // взяти куб можна лише в момент щипка прямо на ньому
+
   if (pinch && !was) {
-    const hit = buttons().find(b => Math.abs(point.x - b.x) < 0.058 && Math.abs(point.y - b.y) < 0.08);
-    const onMenu = Math.abs(point.x - menu.x) < 0.18 && Math.abs(point.y - menu.y) < 0.08;
-    const obj = onMenu ? menu
-      : webOn && inWindow(point, webWin) ? webWin
-      : ytOn && inWindow(point, ytWin) ? ytWin
-      : d(point, cube) < 0.1 ? cube : null;
-    if (hit) hit.run();
-    else if (obj) grab = { obj, x: obj.x - point.x, y: obj.y - point.y, start: { ...point }, moved: false };
+    const hit = under(ui());
+    if (hit?.drag) grab = { obj: hit.drag, x: hit.drag.x - cursor.x, y: hit.drag.y - cursor.y, start: { ...cursor }, moved: false };
+    else if (hit) hit.run?.();
+    else if (!typing && d(cursor, cube) < 0.1) grab = { obj: cube, x: cube.x - cursor.x, y: cube.y - cursor.y, start: { ...cursor }, moved: true };
   }
   if (grab && pinch) {
-    if (d(point, grab.start) > 0.05) grab.moved = true;
-    if (grab.obj !== menu || grab.moved) { grab.obj.x = point.x + grab.x; grab.obj.y = point.y + grab.y; }
+    if (d(cursor, grab.start) > 0.04) grab.moved = true;
+    if (grab.moved) { grab.obj.x = cursor.x + grab.x; grab.obj.y = cursor.y + grab.y; }
   }
-  // стиснув і відпустив на смужці без перетягування: відкрити або закрити
   if (!pinch) {
     if (grab && grab.obj === menu && !grab.moved) menuOpen = !menuOpen;
     grab = null;
   }
 }
 
-function draw(a, pinch) {
-  if (c.width !== innerWidth || c.height !== innerHeight) {
-    c.width = innerWidth; c.height = innerHeight;
-  }
+function fit(text, width) {
+  if (o.measureText(text).width <= width) return text;
+  while (text && o.measureText(text + '…').width > width) text = text.slice(0, -1);
+  return text + '…';
+}
+
+function draw(a) {
+  const { w, h, top } = view();
+  if (c.width !== innerWidth || c.height !== innerHeight) { c.width = innerWidth; c.height = innerHeight; }
+  // верхній шар малюємо чіткіше, щоб текст читався
+  const dpr = Math.min(devicePixelRatio, 1.7), ow = Math.round(innerWidth * dpr), oh = Math.round(innerHeight * dpr);
+  if (over.width !== ow || over.height !== oh) { over.width = ow; over.height = oh; }
   g.clearRect(0, 0, c.width, c.height);
-  const half = c.width / 2;
-  const w = half, h = half * video.videoHeight / video.videoWidth;
-  const top = (c.height - h) / 2;
-  drawHand(w, h, top);
+  o.setTransform(dpr, 0, 0, dpr, 0, 0);
+  o.clearRect(0, 0, innerWidth, innerHeight);
+  const list = ui(), hover = under(list);
+
+  document.querySelectorAll('.yt').forEach((b, eye) => {
+    const W = w * 0.62 * yt.s, scale = W / 400;
+    b.style.visibility = yt.on && yt.playing && !typing ? 'visible' : 'hidden';
+    b.style.transform = `translate(${yt.x * w - W / 2 + (eye ? -3 : 3) * yt.s}px,${top + yt.y * h - W * 9 / 32}px) scale(${scale})`;
+  });
+
   for (const eye of [0, 1]) {
-    const left = eye * half;
-    g.save();
-    g.beginPath(); g.rect(left, 0, half, c.height); g.clip();
+    const left = eye * w;
+    g.save(); g.beginPath(); g.rect(left, 0, w, c.height); g.clip();
     g.drawImage(video, left, top, w, h);
     drawCube(left + cube.x * w, top + cube.y * h, w * 0.07, a, eye ? -1 : 1);
-    const depth = eye ? -3 : 3;
-    const mx = left + menu.x * w + depth, my = top + menu.y * h;
-    pill(mx - w * 0.18, my - h * 0.025, w * 0.36, h * 0.05, '#fff');
-    for (const b of buttons()) icon(b.icon, left + b.x * w + depth, top + b.y * h, w * 0.095);
     g.restore();
+
+    o.save(); o.beginPath(); o.rect(left, 0, w, innerHeight); o.clip();
+    for (const e of list) {
+      const x = left + e.x + (eye ? -e.depth : e.depth);
+      if (e.icon && !e.color) icon(e.icon, x + e.w / 2, e.y + e.h / 2, e.w);
+      else {
+        if (e.color) {
+          o.fillStyle = e.color;
+          o.beginPath(); o.roundRect(x, e.y, e.w, e.h, e.round ? e.h / 2 : 4); o.fill();
+        }
+        if (e.icon) icon(e.icon, x + e.w / 2, e.y + e.h / 2, e.h);
+      }
+      if (hover === e && (e.run || e.drag)) { o.strokeStyle = '#fd0'; o.lineWidth = 2; o.strokeRect(x, e.y, e.w, e.h); }
+      if (e.text !== undefined) {
+        o.font = `${e.size}px sans-serif`; o.fillStyle = e.ink || '#fff';
+        o.textBaseline = 'middle'; o.textAlign = e.left ? 'left' : 'center';
+        o.fillText(fit(e.text, e.w - 4), e.left ? x + 4 : x + e.w / 2, e.y + e.h / 2);
+      }
+    }
+    if (hand) drawHand(left, w, h, top);
+    o.restore();
   }
 }
 
-function pill(x, y, bw, bh, color) {
-  g.fillStyle = color; g.beginPath(); g.roundRect(x, y, bw, bh, Math.min(bw, bh) / 2); g.fill();
+function drawHand(left, w, h, top) {
+  o.strokeStyle = pinch ? '#ff0' : '#0ff'; o.lineWidth = 3; o.lineCap = 'round';
+  o.beginPath();
+  for (const [i, j] of BONES) {
+    o.moveTo(left + hand[i].x * w, top + hand[i].y * h);
+    o.lineTo(left + hand[j].x * w, top + hand[j].y * h);
+  }
+  o.stroke();
+  o.beginPath(); o.arc(left + cursor.x * w, top + cursor.y * h, pinch ? 7 : 6, 0, 7);
+  o.fillStyle = pinch ? '#f00' : '#fff'; o.fill();
+  o.strokeStyle = '#000'; o.lineWidth = 2; o.stroke();
 }
 
 function icon(name, x, y, s) {
-  g.fillStyle = { video: '#d22', web: '#27c', pause: '#555', home: '#283' }[name];
-  g.beginPath(); g.roundRect(x - s / 2, y - s / 2, s, s, s * 0.25); g.fill();
-  g.fillStyle = g.strokeStyle = '#fff'; g.lineWidth = s * 0.07;
-  g.beginPath();
-  if (name === 'video') { g.moveTo(x - s * 0.15, y - s * 0.22); g.lineTo(x + s * 0.25, y); g.lineTo(x - s * 0.15, y + s * 0.22); g.fill(); }
+  o.fillStyle = { video: '#d22', web: '#27c', pause: '#555', home: '#283' }[name];
+  o.beginPath(); o.roundRect(x - s / 2, y - s / 2, s, s, s * 0.25); o.fill();
+  o.fillStyle = o.strokeStyle = '#fff'; o.lineWidth = s * 0.07;
+  o.beginPath();
+  if (name === 'video') { o.moveTo(x - s * 0.15, y - s * 0.22); o.lineTo(x + s * 0.25, y); o.lineTo(x - s * 0.15, y + s * 0.22); o.fill(); }
   if (name === 'web') {          // глобус
-    g.arc(x, y, s * 0.3, 0, 7);
-    g.moveTo(x + s * 0.14, y); g.ellipse(x, y, s * 0.14, s * 0.3, 0, 0, 7);
-    g.moveTo(x - s * 0.3, y); g.lineTo(x + s * 0.3, y); g.stroke();
+    o.arc(x, y, s * 0.3, 0, 7);
+    o.moveTo(x + s * 0.14, y); o.ellipse(x, y, s * 0.14, s * 0.3, 0, 0, 7);
+    o.moveTo(x - s * 0.3, y); o.lineTo(x + s * 0.3, y); o.stroke();
   }
-  if (name === 'pause') { g.fillRect(x - s * 0.2, y - s * 0.22, s * 0.13, s * 0.44); g.fillRect(x + s * 0.07, y - s * 0.22, s * 0.13, s * 0.44); }
-  if (name === 'home') { g.moveTo(x - s * 0.3, y); g.lineTo(x, y - s * 0.28); g.lineTo(x + s * 0.3, y); g.stroke(); g.fillRect(x - s * 0.18, y, s * 0.36, s * 0.26); }
-}
-
-// скелет і точка поверх вікон
-function drawHand(w, h, top) {
-  if (over.width !== innerWidth || over.height !== innerHeight) { over.width = innerWidth; over.height = innerHeight; }
-  o2.clearRect(0, 0, over.width, over.height);
-  if (!hand) return;
-  for (const eye of [0, 1]) {
-    const left = eye * w;
-    o2.save();
-    o2.beginPath(); o2.rect(left, 0, w, over.height); o2.clip();
-    o2.strokeStyle = o2.fillStyle = pinch ? '#ff0' : '#0ff';
-    o2.lineWidth = 4; o2.lineCap = 'round';
-    o2.beginPath();
-    for (const [i, j] of BONES) {
-      o2.moveTo(left + hand[i].x * w, top + hand[i].y * h);
-      o2.lineTo(left + hand[j].x * w, top + hand[j].y * h);
-    }
-    o2.stroke();
-    if (cursor) {
-      o2.beginPath(); o2.arc(left + cursor.x * w, top + cursor.y * h, pinch ? 8 : 7, 0, 7);
-      o2.fillStyle = pinch ? '#f00' : '#fff'; o2.fill();
-      o2.strokeStyle = '#000'; o2.lineWidth = 2; o2.stroke();
-    }
-    o2.restore();
-  }
+  if (name === 'pause') { o.fillRect(x - s * 0.2, y - s * 0.22, s * 0.13, s * 0.44); o.fillRect(x + s * 0.07, y - s * 0.22, s * 0.13, s * 0.44); }
+  if (name === 'home') { o.moveTo(x - s * 0.3, y); o.lineTo(x, y - s * 0.28); o.lineTo(x + s * 0.3, y); o.stroke(); o.fillRect(x - s * 0.18, y, s * 0.36, s * 0.26); }
 }
 
 function drawCube(cx, cy, size, a, side) {
