@@ -31,19 +31,22 @@ btn.onclick = async () => {
       .then(() => screen.orientation.lock?.('landscape')).catch(() => {});
     msg.textContent = 'Вмикаю камеру...';
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: 640, height: 480 } });
+      video: { facingMode: 'environment', width: { ideal: 320 }, height: { ideal: 240 } } });
     video.srcObject = stream;
     await video.play();
     msg.textContent = 'Завантажую трекер рук...';
     const { FilesetResolver, HandLandmarker } = await import(CDN + '/vision_bundle.mjs');
     const files = await FilesetResolver.forVisionTasks(CDN + '/wasm');
-    tracker = await HandLandmarker.createFromOptions(files, {
+    const make = delegate => HandLandmarker.createFromOptions(files, {
       baseOptions: {
-        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
+        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+        delegate
       },
       runningMode: 'VIDEO',
       numHands: 1
     });
+    // відеочіп (GPU) зазвичай швидший; якщо не вийде, беремо процесор
+    tracker = await make('GPU').catch(() => make('CPU'));
     msg.textContent = '';
     btn.remove();
     requestAnimationFrame(loop);
@@ -53,22 +56,44 @@ btn.onclick = async () => {
   }
 };
 
+// кістки: пари номерів точок руки
+const BONES = [
+  [0,1],[1,2],[2,3],[3,4],
+  [0,5],[5,6],[6,7],[7,8],
+  [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],
+  [13,17],[17,18],[18,19],[19,20],[0,17]
+];
+let target = null, pinch = false, grab = null;
+
 function loop(t) {
   requestAnimationFrame(loop);
-  // розпізнаємо не частіше ~15 разів за секунду, щоб телефон не гальмував
-  if (t - last > 66 && video.currentTime !== lastVideo) {
+  if (t - last > 50 && video.currentTime !== lastVideo) {
     last = t; lastVideo = video.currentTime;
-    hand = tracker.detectForVideo(video, performance.now()).landmarks[0] || null;
+    target = tracker.detectForVideo(video, performance.now()).landmarks[0] || null;
   }
-  let pinch = false;
-  if (hand) {
-    const thumb = hand[4], index = hand[8];
-    const d = (a, b) => Math.hypot(a.x - b.x, (a.y - b.y) * 0.75);
-    pinch = d(thumb, index) < d(hand[0], hand[9]) * 0.35;
-    const x = (thumb.x + index.x) / 2, y = (thumb.y + index.y) / 2;
-    if (pinch && Math.hypot(x - cube.x, y - cube.y) < 0.2) { cube.x = x; cube.y = y; }
-  }
+  update();
   draw(t / 1000, pinch);
+}
+
+function update() {
+  if (!target) { hand = null; pinch = false; grab = null; return; }
+  // плавно рухаємо скелет до нового положення
+  hand = hand
+    ? hand.map((p, i) => ({ x: p.x + (target[i].x - p.x) * 0.5, y: p.y + (target[i].y - p.y) * 0.5 }))
+    : target;
+  const ratio = video.videoHeight / video.videoWidth;
+  const d = (a, b) => Math.hypot(a.x - b.x, (a.y - b.y) * ratio);
+  const palm = d(target[0], target[9]);
+  const gap = d(target[4], target[8]);
+  const was = pinch;
+  pinch = gap < palm * (was ? 0.5 : 0.33);
+  const point = { x: (hand[4].x + hand[8].x) / 2, y: (hand[4].y + hand[8].y) / 2 };
+  // взяти куб можна лише в момент щипка прямо на ньому
+  if (pinch && !was && d(point, cube) < 0.1)
+    grab = { x: cube.x - point.x, y: cube.y - point.y };
+  if (!pinch) grab = null;
+  if (grab) { cube.x = point.x + grab.x; cube.y = point.y + grab.y; }
 }
 
 function draw(a, pinch) {
@@ -86,8 +111,15 @@ function draw(a, pinch) {
     g.drawImage(video, left, top, w, h);
     if (hand) {
       g.fillStyle = pinch ? '#ff0' : '#0ff';
+      g.strokeStyle = g.fillStyle; g.lineWidth = 4; g.lineCap = 'round';
+      g.beginPath();
+      for (const [i, j] of BONES) {
+        g.moveTo(left + hand[i].x * w, top + hand[i].y * h);
+        g.lineTo(left + hand[j].x * w, top + hand[j].y * h);
+      }
+      g.stroke();
       for (const p of hand) {
-        g.beginPath(); g.arc(left + p.x * w, top + p.y * h, 4, 0, 7); g.fill();
+        g.beginPath(); g.arc(left + p.x * w, top + p.y * h, 3, 0, 7); g.fill();
       }
     }
     drawCube(left + cube.x * w, top + cube.y * h, w * 0.07, a, eye ? -1 : 1);
