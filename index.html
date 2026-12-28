@@ -42,6 +42,8 @@ let tracker, target = null, hand = null, cursor = null, offset = null;
 let pinch = false, grab = null, last = 0, lastVideo = -1, lastSeen = 0;
 const cube = { x: 0.5, y: 0.55 };
 const menu = { x: 0.5, y: 0.9 };
+const kb = { x: 0.5, y: 0.68, s: 1 };   // клавіатура
+const limit = v => Math.max(0.5, Math.min(1.7, v));
 const yt  = { kind: 'yt',  x: 0.5, y: 0.33, s: 1, on: false, query: '', results: [], status: '', playing: false };
 const web = { kind: 'web', x: 0.5, y: 0.33, s: 1, on: false, query: '', results: [], status: '', lines: null, page: 0 };
 let menuOpen = false, typing = null, lang = 'uk', firstVideo = '';
@@ -252,59 +254,75 @@ function press(key) {
   else if (typing.query.length < 60) typing.query += key === 'пробіл' ? ' ' : key;
 }
 
+// трикутник у кутку: тягнеш праворуч, стає більше, ліворуч, менше
+function corner(list, x, y, size, obj, base) {
+  list.push({ x, y, w: size, h: size, tri: true, color: '#8ab4f8', resize: obj, base, pad: 8, depth: 3 * obj.s });
+}
+
 function windowUI(win, list) {
   const { w, h, top } = view();
   const W = w * 0.62 * win.s, H = W * 9 / 16, u = W / 400;
   const x = win.x * w - W / 2, y = top + win.y * h - H / 2;
-  const depth = 3 * win.s;
-  const add = e => list.push({ depth, size: 17 * u, ...e });
+  const depth = 3 * win.s, accent = win === yt ? '#ff3b4e' : '#4c8dff';
+  const add = e => list.push({ depth, size: 16 * u, r: 9 * u, ...e });
   const playing = win === yt && yt.playing;
 
   if (!playing) {
-    add({ x, y, w: W, h: H, color: '#f4f4f4' });
-    add({ x: x + 6 * u, y: y + 6 * u, w: W - 12 * u, h: 32 * u, color: '#ddd', ink: '#000', left: true,
-          text: win.query || (win === yt ? 'Пошук відео...' : 'Пошук у Вікіпедії...'),
+    add({ x, y, w: W, h: H, color: 'rgba(18,20,28,0.94)', r: 16 * u, line: accent });
+    add({ x: x + 8 * u, y: y + 7 * u, w: 32 * u, h: 32 * u, color: accent, icon: win === yt ? 'video' : 'web' });
+    add({ x: x + 46 * u, y: y + 7 * u, w: W - 54 * u, h: 32 * u, color: '#2b2f3d', r: 16 * u, left: true,
+          ink: win.query ? '#fff' : '#9aa0b4',
+          text: win.query || (win === yt ? 'Пошук на YouTube' : 'Пошук у Вікіпедії'),
           run: () => typing = win });
     if (win === web && web.lines) {
       web.lines.slice(web.page, web.page + 7).forEach((t, i) =>
-        add({ x: x + 6 * u, y: y + (42 + i * 22) * u, w: W - 50 * u, h: 22 * u, ink: '#000', left: true, text: t }));
+        add({ x: x + 8 * u, y: y + (44 + i * 22) * u, w: W - 54 * u, h: 22 * u, ink: '#e8eaf2', left: true, text: t }));
       const step = n => web.page = Math.max(0, Math.min(web.lines.length - 1, web.page + n));
-      add({ x: x + W - 40 * u, y: y + 44 * u, w: 36 * u, h: 50 * u, color: '#27c', text: '▲', run: () => step(-6) });
-      add({ x: x + W - 40 * u, y: y + 100 * u, w: 36 * u, h: 50 * u, color: '#27c', text: '▼', run: () => step(6) });
-      add({ x: x + W - 40 * u, y: y + 168 * u, w: 36 * u, h: 45 * u, color: '#555', text: '↩', run: () => web.lines = null });
+      const side = (sy, text, color, run) => add({ x: x + W - 42 * u, y: y + sy * u, w: 34 * u, h: 46 * u, color, text, run });
+      side(46, '▲', accent, () => step(-6));
+      side(98, '▼', accent, () => step(6));
+      side(168, '↩', '#3a3f52', () => web.lines = null);
     } else {
-      win.results.forEach((r, i) =>
-        add({ x: x + 6 * u, y: y + (44 + i * 44) * u, w: W - 12 * u, h: 40 * u, color: '#fff', ink: '#000', left: true, text: r.title, run: r.run }));
+      win.results.forEach((r, i) => {
+        const ry = y + (46 + i * 43) * u;
+        add({ x: x + 8 * u, y: ry, w: W - 16 * u, h: 38 * u, color: '#242836', run: r.run });
+        add({ x: x + 14 * u, y: ry + 7 * u, w: 24 * u, h: 24 * u, color: accent, r: 12 * u, text: String(i + 1), size: 13 * u });
+        add({ x: x + 44 * u, y: ry, w: W - 56 * u, h: 38 * u, left: true, text: r.title, size: 15 * u });
+      });
     }
-    if (win.status) add({ x, y: y + H - 30 * u, w: W, h: 28 * u, color: '#fc6', ink: '#000', size: 14 * u, text: win.status });
+    if (win.status) add({ x: x + 8 * u, y: y + H - 34 * u, w: W - 16 * u, h: 28 * u, color: '#ffcc66', ink: '#000', size: 14 * u, text: win.status });
   }
 
-  // панель під вікном: менше, перетягування, більше, закрити
-  const by = y + H + 6 * u, bh = 34 * u;
-  const size = k => win.s = Math.max(0.5, Math.min(1.7, win.s * k));
-  add({ x, y: by, w: 40 * u, h: bh, color: '#333', text: '−', run: () => size(0.85) });
-  add({ x: x + 46 * u, y: by, w: 40 * u, h: bh, color: '#333', text: '+', run: () => size(1.18) });
-  add({ x: x + 96 * u, y: by + 10 * u, w: playing ? 110 * u : 208 * u, h: 14 * u, color: '#fff', round: true, drag: win, pad: 12 * u });
+  // панель під вікном: смужка для перетягування і кнопки
+  const by = y + H + 8 * u, bh = 30 * u;
+  add({ x: x + 70 * u, y: by + 9 * u, w: playing ? 150 * u : 260 * u, h: 12 * u, color: '#fff', r: 6 * u, drag: win, pad: 12 * u });
   if (playing) {
-    add({ x: x + 214 * u, y: by, w: 40 * u, h: bh, color: '#333', icon: 'pause', run: () => pauseVideo(true) });
-    add({ x: x + 260 * u, y: by, w: 54 * u, h: bh, color: '#333', text: '🔍', run: () => typing = yt });
+    add({ x: x + 236 * u, y: by, w: 38 * u, h: bh, color: '#2b2f3d', r: 15 * u, icon: 'pause', run: () => pauseVideo(true) });
+    add({ x: x + 282 * u, y: by, w: 52 * u, h: bh, color: '#2b2f3d', r: 15 * u, text: '🔍', run: () => typing = yt });
   }
-  add({ x: x + W - 40 * u, y: by, w: 40 * u, h: bh, color: '#c33', text: '✕', run: () => { win.on = false; if (win === yt) pauseVideo(false); } });
+  add({ x: x + 14 * u, y: by, w: 38 * u, h: bh, color: '#e5484d', r: 15 * u, text: '✕', run: () => { win.on = false; if (win === yt) pauseVideo(false); } });
+  corner(list, x + W - 26 * u, by + 2 * u, 30 * u, win, w * 0.62);
 }
 
 function keyboardUI(list) {
   const { w, h, top } = view();
-  const add = (x, y, kw, kh, text, color = '#222') =>
-    list.push({ x: x * w, y: top + y * h, w: kw * w - 2, h: kh * h - 2, color, text, size: w * 0.042, depth: 3, run: () => press(text) });
-  list.push({ x: 0.03 * w, y: top + 0.43 * h, w: 0.94 * w, h: 0.09 * h, color: '#fff', ink: '#000', text: typing.query + '|', size: w * 0.042, depth: 3 });
-  const rows = KEYS[lang], kw = 0.94 / rows[0].length;
+  const base = w * 0.94, W = base * kb.s, u = W / 400;
+  const x = kb.x * w - W / 2, y = top + kb.y * h - 100 * u;
+  const add = e => list.push({ depth: 3 * kb.s, size: 17 * u, r: 7 * u, ...e });
+  const key = (kx, ky, kw, text, color = '#2f3447', label = text) =>
+    add({ x: x + kx * u, y: y + ky * u, w: (kw - 3) * u, h: 31 * u, color, text: label, run: () => press(text) });
+  add({ x, y, w: W, h: 182 * u, color: 'rgba(18,20,28,0.95)', r: 16 * u, line: '#4c8dff' });
+  add({ x: x + 8 * u, y: y + 6 * u, w: W - 16 * u, h: 30 * u, color: '#fff', ink: '#111', r: 15 * u, left: true, text: typing.query + '|' });
+  const rows = KEYS[lang], kw = 386 / rows[0].length;
   rows.forEach((row, r) => [...row].forEach((ch, i) =>
-    add(0.03 + (rows[0].length - row.length) * kw / 2 + i * kw, 0.53 + r * 0.115, kw, 0.115, ch)));
-  add(0.03, 0.875, 0.14, 0.115, 'мова', '#555');
-  add(0.17, 0.875, 0.34, 0.115, 'пробіл');
-  add(0.51, 0.875, 0.13, 0.115, '⌫', '#555');
-  add(0.64, 0.875, 0.22, 0.115, 'Знайти', '#283');
-  add(0.86, 0.875, 0.11, 0.115, '✕', '#c33');
+    key(8 + (rows[0].length - row.length) * kw / 2 + i * kw, 42 + r * 34, kw, ch)));
+  key(8, 144, 56, 'мова', '#4a5068', lang === 'uk' ? 'EN' : 'УКР');
+  key(64, 144, 140, 'пробіл');
+  key(204, 144, 52, '⌫', '#4a5068');
+  key(256, 144, 94, 'Знайти', '#2f7bf6');
+  key(350, 144, 45, '✕', '#e5484d');
+  add({ x: x + 90 * u, y: y + 190 * u, w: 220 * u, h: 12 * u, color: '#fff', r: 6 * u, drag: kb, pad: 10 * u });
+  corner(list, x + W - 28 * u, y + 184 * u, 28 * u, kb, base);
 }
 
 function dockUI(list) {
@@ -380,11 +398,15 @@ function update() {
 
   if (pinch && !was) {
     const hit = under(ui());
-    if (hit?.drag) grab = { obj: hit.drag, x: hit.drag.x - cursor.x, y: hit.drag.y - cursor.y, start: { ...cursor }, moved: false };
+    if (hit?.resize) grab = { obj: hit.resize, base: hit.base, s: hit.resize.s, start: { ...cursor } };
+    else if (hit?.drag) grab = { obj: hit.drag, x: hit.drag.x - cursor.x, y: hit.drag.y - cursor.y, start: { ...cursor }, moved: false };
     else if (hit) hit.run?.();
     else if (!typing && d(cursor, cube) < 0.1) grab = { obj: cube, x: cube.x - cursor.x, y: cube.y - cursor.y, start: { ...cursor }, moved: true };
   }
-  if (grab && pinch) {
+  if (grab?.base && pinch) {
+    // центр вікна нерухомий, тому кут зсувається на половину приросту ширини
+    grab.obj.s = limit(grab.s + (cursor.x - grab.start.x) * view().w * 2 / grab.base);
+  } else if (grab && pinch) {
     if (d(cursor, grab.start) > 0.04) grab.moved = true;
     if (grab.moved) { grab.obj.x = cursor.x + grab.x; grab.obj.y = cursor.y + grab.y; }
   }
@@ -428,14 +450,18 @@ function draw(a) {
     for (const e of list) {
       const x = left + e.x + (eye ? -e.depth : e.depth);
       if (e.icon && !e.color) icon(e.icon, x + e.w / 2, e.y + e.h / 2, e.w);
-      else {
+      else if (e.tri) {
+        o.fillStyle = e.color; o.beginPath();
+        o.moveTo(x + e.w, e.y); o.lineTo(x + e.w, e.y + e.h); o.lineTo(x, e.y + e.h); o.closePath(); o.fill();
+      } else {
         if (e.color) {
           o.fillStyle = e.color;
-          o.beginPath(); o.roundRect(x, e.y, e.w, e.h, e.round ? e.h / 2 : 4); o.fill();
+          o.beginPath(); o.roundRect(x, e.y, e.w, e.h, e.round ? e.h / 2 : e.r || 4); o.fill();
+          if (e.line) { o.strokeStyle = e.line; o.lineWidth = 1.5; o.stroke(); }
         }
-        if (e.icon) icon(e.icon, x + e.w / 2, e.y + e.h / 2, e.h);
+        if (e.icon) icon(e.icon, x + e.w / 2, e.y + e.h / 2, Math.min(e.w, e.h));
       }
-      if (hover === e && (e.run || e.drag)) { o.strokeStyle = '#fd0'; o.lineWidth = 2; o.strokeRect(x, e.y, e.w, e.h); }
+      if (hover === e && (e.run || e.drag || e.resize) && !e.tri) { o.strokeStyle = '#ffd60a'; o.lineWidth = 2.5; o.beginPath(); o.roundRect(x, e.y, e.w, e.h, e.round ? e.h / 2 : e.r || 4); o.stroke(); }
       if (e.text !== undefined) {
         o.font = `${e.size}px sans-serif`; o.fillStyle = e.ink || '#fff';
         o.textBaseline = 'middle'; o.textAlign = e.left ? 'left' : 'center';
