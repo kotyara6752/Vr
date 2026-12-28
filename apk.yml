@@ -1,0 +1,227 @@
+name: Зібрати VR APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/apk.yml']
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Створити файли програми
+        run: |
+          mkdir -p app/src/main/java/com/kotyara/vr
+
+          cat > settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          END
+
+          cat > app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.kotyara.vr'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.kotyara.vr'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          END
+
+          cat > app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.CAMERA"/>
+              <application android:label="Моя VR"
+                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          END
+
+          cat > app/src/main/java/com/kotyara/vr/MainActivity.java <<'END'
+          package com.kotyara.vr;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.pm.PackageManager;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.SystemClock;
+          import android.util.Base64;
+          import android.view.InputDevice;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.FrameLayout;
+          import java.io.ByteArrayOutputStream;
+
+          public class MainActivity extends Activity {
+              static final String SITE = "https://kotyara6752.github.io/Vr/";
+              static final int W = 960, H = 540;
+              final Handler ui = new Handler(Looper.getMainLooper());
+              final Bitmap bitmap = Bitmap.createBitmap(W, H, Bitmap.Config.RGB_565);
+              WebView vr, browser;
+              volatile String frame = "";
+              boolean open = false;
+
+              // знімок браузера кілька разів за секунду, поки його вікно відкрите
+              final Runnable capture = new Runnable() {
+                  public void run() {
+                      if (open) {
+                          Canvas canvas = new Canvas(bitmap);
+                          canvas.drawColor(0xFFFFFFFF);
+                          canvas.translate(-browser.getScrollX(), -browser.getScrollY());
+                          browser.draw(canvas);
+                          ByteArrayOutputStream out = new ByteArrayOutputStream();
+                          bitmap.compress(Bitmap.CompressFormat.JPEG, 60, out);
+                          frame = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                      }
+                      ui.postDelayed(this, 250);
+                  }
+              };
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+                  browser = new WebView(this);
+                  browser.getSettings().setJavaScriptEnabled(true);
+                  browser.getSettings().setDomStorageEnabled(true);
+                  browser.setWebViewClient(new WebViewClient());
+                  browser.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+
+                  vr = new WebView(this);
+                  vr.getSettings().setJavaScriptEnabled(true);
+                  vr.getSettings().setDomStorageEnabled(true);
+                  vr.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                  vr.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          return request.isForMainFrame() && !request.getUrl().toString().startsWith(SITE);
+                      }
+                  });
+                  vr.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(PermissionRequest request) {
+                          Uri origin = request.getOrigin();
+                          if ("kotyara6752.github.io".equals(origin.getHost())) {
+                              request.grant(new String[] { PermissionRequest.RESOURCE_VIDEO_CAPTURE });
+                          } else {
+                              request.deny();
+                          }
+                      }
+                  });
+                  vr.addJavascriptInterface(new Bridge(), "AndroidBrowser");
+
+                  // браузер лежить під VR-сторінкою, тому його самого не видно
+                  FrameLayout root = new FrameLayout(this);
+                  root.addView(browser, new FrameLayout.LayoutParams(W, H));
+                  root.addView(vr, new FrameLayout.LayoutParams(-1, -1));
+                  setContentView(root);
+                  ui.post(capture);
+
+                  if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                      vr.loadUrl(SITE);
+                  } else {
+                      requestPermissions(new String[] { Manifest.permission.CAMERA }, 1);
+                  }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+                  vr.loadUrl(SITE);
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean focus) {
+                  super.onWindowFocusChanged(focus);
+                  getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                          | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
+              }
+
+              void touch(long start, int action, float x, float y) {
+                  MotionEvent event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0);
+                  event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                  browser.dispatchTouchEvent(event);
+                  event.recycle();
+              }
+
+              class Bridge {
+                  @JavascriptInterface
+                  public String frame() { return frame; }
+
+                  @JavascriptInterface
+                  public void show(final boolean value) {
+                      ui.post(() -> {
+                          open = value;
+                          if (value && browser.getUrl() == null) browser.loadUrl("https://www.google.com");
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void open(final String query) {
+                      ui.post(() -> browser.loadUrl("https://www.google.com/search?q=" + Uri.encode(query)));
+                  }
+
+                  @JavascriptInterface
+                  public void tap(final float fx, final float fy) {
+                      ui.post(() -> {
+                          final long start = SystemClock.uptimeMillis();
+                          touch(start, MotionEvent.ACTION_DOWN, fx * W, fy * H);
+                          ui.postDelayed(() -> touch(start, MotionEvent.ACTION_UP, fx * W, fy * H), 60);
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void scroll(final int direction) {
+                      ui.post(() -> { if (direction > 0) browser.pageDown(false); else browser.pageUp(false); });
+                  }
+
+                  @JavascriptInterface
+                  public void back() { ui.post(() -> { if (browser.canGoBack()) browser.goBack(); }); }
+
+                  @JavascriptInterface
+                  public void reload() { ui.post(() -> browser.reload()); }
+              }
+          }
+          END
+      - name: Зібрати
+        run: gradle :app:assembleDebug
+      - name: Викласти APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk vr.apk
+          gh release create "apk-${{ github.run_number }}" vr.apk --repo "${{ github.repository }}" --title "VR ${{ github.run_number }}" --notes "APK" --latest

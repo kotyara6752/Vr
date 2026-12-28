@@ -82,6 +82,17 @@ btn.onclick = async () => {
   }
 };
 
+// справжній браузер є тільки всередині нашої Android-програми
+const native = window.AndroidBrowser;
+const shot = new Image();
+let shown = false;
+if (native) setInterval(() => {
+  if (shown !== web.on) { shown = web.on; native.show(shown); }
+  if (!shown) return;
+  const data = native.frame();
+  if (data) shot.src = 'data:image/jpeg;base64,' + data;
+}, 200);
+
 // розміри половини екрана (одне око) і кадру камери на ній
 function view() {
   const w = innerWidth / 2, h = w * video.videoHeight / video.videoWidth;
@@ -194,6 +205,7 @@ const decode = t => new DOMParser().parseFromString(t, 'text/html').documentElem
 async function search(win) {
   const q = encodeURIComponent(win.query.trim());
   if (!q) return;
+  if (native && win === web) { native.open(win.query.trim()); return; }
   win.status = 'Шукаю...'; win.results = [];
   try {
     if (win === yt) {
@@ -276,7 +288,15 @@ function windowUI(win, list) {
   add({ x: x - 7 * u, y: y - 7 * u, w: W + 14 * u, h: H + 14 * u, line: 'rgba(110,110,114,0.95)', lw: 14 * u, color: 'rgba(0,0,0,0)', r: 16 * u });
   if (!playing) {
     add({ x, y, w: W, h: H, color: '#fff', r: 10 * u });
-    if (win === web && web.lines) {
+    if (win === web && native) {
+      add({ x, y, w: W, h: H, img: shot, run: () => {
+        const v = view();
+        native.tap((cursor.x * v.w - x) / W, (v.top + cursor.y * v.h - y) / H);
+      } });
+      const side = (sy, text, dir) => add({ x: x + W + 12 * u, y: y + sy * u, w: 34 * u, h: 80 * u, color: '#2e2e30', r: 17 * u, text, run: () => native.scroll(dir) });
+      side(20, '▲', -1);
+      side(120, '▼', 1);
+    } else if (win === web && web.lines) {
       web.lines.slice(web.page, web.page + 8).forEach((t, i) =>
         add({ x: x + 8 * u, y: y + (8 + i * 26) * u, w: W - 56 * u, h: 24 * u, ink: '#1c1c1e', left: true, text: t }));
       const step = n => web.page = Math.max(0, Math.min(web.lines.length - 1, web.page + n));
@@ -295,9 +315,11 @@ function windowUI(win, list) {
   // знизу: назад, оновити або пауза, пошук
   const by = y + H + 14 * u, bh = 32 * u;
   const tool = (tx, extra) => add({ x: x + tx * u, y: by, w: 34 * u, h: bh, color: '#2e2e30', r: 16 * u, ...extra });
-  tool(0, { text: '‹', size: 24 * u, run: () => { if (playing) { pauseVideo(false); yt.playing = false; } else if (win === web) web.lines = null; } });
-  tool(38, playing ? { icon: 'pause', run: () => pauseVideo(true) } : { text: '⟳', size: 20 * u, run: () => search(win) });
-  add({ x: x + 80 * u, y: by, w: 290 * u, h: bh, color: '#2e2e30', r: 16 * u, left: true, size: 14 * u,
+  tool(0, { text: '‹', size: 24 * u, run: () => { if (playing) { pauseVideo(false); yt.playing = false; } else if (win === web) { if (native) native.back(); else web.lines = null; } } });
+  tool(38, playing ? { icon: 'pause', run: () => pauseVideo(true) } : { text: '⟳', size: 20 * u, run: () => { if (native && win === web) native.reload(); else search(win); } });
+  if (win === web && !native) add({ x: x + 298 * u, y: by, w: 72 * u, h: bh, color: '#2f7bf6', r: 16 * u, size: 14 * u, text: 'Google',
+        run: () => { if (web.query.trim()) location.href = 'https://www.google.com/search?q=' + encodeURIComponent(web.query.trim()); else typing = web; } });
+  add({ x: x + 80 * u, y: by, w: (win === web && !native ? 212 : 290) * u, h: bh, color: '#2e2e30', r: 16 * u, left: true, size: 14 * u,
         ink: win.query ? '#fff' : '#a0a0a6', text: '🔍  ' + (win.query || 'Пошук'), run: () => typing = win });
   corner(list, x + W - 22 * u, by + 4 * u, 30 * u, win, w * 0.62);
 }
@@ -467,9 +489,10 @@ function draw(a) {
           o.beginPath(); o.roundRect(x, e.y, e.w, e.h, e.round ? e.h / 2 : e.r || 4); o.fill();
           if (e.line) { o.strokeStyle = e.line; o.lineWidth = e.lw || 1.5; o.stroke(); }
         }
+        if (e.img?.naturalWidth) o.drawImage(e.img, x, e.y, e.w, e.h);
         if (e.icon) icon(e.icon, x + e.w / 2, e.y + e.h / 2, Math.min(e.w, e.h));
       }
-      if (hover === e && (e.run || e.drag || e.resize) && !e.tri) { o.strokeStyle = '#ffd60a'; o.lineWidth = 2.5; o.beginPath(); o.roundRect(x, e.y, e.w, e.h, e.round ? e.h / 2 : e.r || 4); o.stroke(); }
+      if (hover === e && (e.run || e.drag || e.resize) && !e.tri && !e.img) { o.strokeStyle = '#ffd60a'; o.lineWidth = 2.5; o.beginPath(); o.roundRect(x, e.y, e.w, e.h, e.round ? e.h / 2 : e.r || 4); o.stroke(); }
       if (e.text !== undefined) {
         o.font = `${e.size}px sans-serif`; o.fillStyle = e.ink || '#fff';
         o.textBaseline = 'middle'; o.textAlign = e.left ? 'left' : 'center';
