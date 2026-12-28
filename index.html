@@ -9,12 +9,18 @@ body{margin:0;background:#000;color:#fff;font-family:sans-serif}
 canvas{display:block}
 #start{position:fixed;inset:0;margin:auto;width:220px;height:80px;font-size:24px}
 #msg{position:fixed;top:8px;left:8px;right:8px}
+#link{position:fixed;left:5%;right:5%;bottom:10%;font-size:16px;padding:10px}
+.yt{position:fixed;width:400px;height:225px;transform-origin:0 0;display:none;pointer-events:none}
+.yt iframe{width:400px;height:225px;border:0}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <button id="start">Старт</button>
 <div id="msg"></div>
+<input id="link" placeholder="Посилання на відео YouTube (необов'язково)">
+<div class="yt"><div id="yt0"></div></div>
+<div class="yt"><div id="yt1"></div></div>
 <script type="module">
 const c = document.getElementById('c'), g = c.getContext('2d');
 const msg = document.getElementById('msg'), btn = document.getElementById('start');
@@ -43,11 +49,16 @@ btn.onclick = async () => {
         delegate
       },
       runningMode: 'VIDEO',
-      numHands: 1
+      numHands: 1,
+      minHandDetectionConfidence: 0.4,
+      minHandPresenceConfidence: 0.4,
+      minTrackingConfidence: 0.4
     });
     // відеочіп (GPU) зазвичай швидший; якщо не вийде, беремо процесор
     tracker = await make('GPU').catch(() => make('CPU'));
     msg.textContent = '';
+    videoId = parseId(link.value) || videoId;
+    link.remove();
     btn.remove();
     requestAnimationFrame(loop);
   } catch (e) {
@@ -66,12 +77,130 @@ const BONES = [
 ];
 let target = null, pinch = false, grab = null;
 
+// РУХ КАМЕРИ: порівнюємо маленькі чорно-білі кадри (гіроскоп не потрібен)
+const MW = 80, MH = 60, R = 8;
+const small = document.createElement('canvas');
+small.width = MW; small.height = MH;
+const sg = small.getContext('2d', { willReadFrequently: true });
+let key = null, prevShift = { x: 0, y: 0 }, motionFrame = -1;
+
+function findShift(ref, cur, skip) {
+  const cost = (dx, dy) => {
+    let sum = 0, n = 0;
+    for (let y = R; y < MH - R; y += 2)
+      for (let x = R; x < MW - R; x += 2) {
+        if (skip && x > skip.x0 && x < skip.x1 && y > skip.y0 && y < skip.y1) continue;
+        sum += Math.abs(cur[y * MW + x] - ref[(y - dy) * MW + x - dx]); n++;
+      }
+    return n > 100 ? sum / n : Infinity;
+  };
+  const zero = cost(0, 0);
+  let best = zero, bx = 0, by = 0;
+  for (let dy = -R; dy <= R; dy++)
+    for (let dx = -R; dx <= R; dx++) {
+      const v = cost(dx, dy);
+      if (v < best) { best = v; bx = dx; by = dy; }
+    }
+  // гладка стіна або темрява: руху не видно, краще нічого не міняти
+  if (!isFinite(best) || zero - best < 1) return { x: 0, y: 0 };
+  const sub = (a, b) => {
+    const k = a - 2 * best + b;
+    return k > 0 && isFinite(k) ? (a - b) / (2 * k) : 0;
+  };
+  return {
+    x: bx + (Math.abs(bx) < R ? sub(cost(bx - 1, by), cost(bx + 1, by)) : 0),
+    y: by + (Math.abs(by) < R ? sub(cost(bx, by - 1), cost(bx, by + 1)) : 0)
+  };
+}
+
+function trackCamera() {
+  if (video.currentTime === motionFrame) return;
+  motionFrame = video.currentTime;
+  sg.drawImage(video, 0, 0, MW, MH);
+  const px = sg.getImageData(0, 0, MW, MH).data;
+  const cur = new Uint8Array(MW * MH);
+  for (let i = 0; i < cur.length; i++) cur[i] = (px[i * 4] + px[i * 4 + 1] * 2 + px[i * 4 + 2]) >> 2;
+  if (!key) { key = cur; return; }
+  let skip = null;
+  if (target) {
+    const xs = target.map(p => p.x * MW), ys = target.map(p => p.y * MH);
+    skip = { x0: Math.min(...xs) - 4, x1: Math.max(...xs) + 4, y0: Math.min(...ys) - 4, y1: Math.max(...ys) + 4 };
+  }
+  const shift = findShift(key, cur, skip);
+  if (!grab) { cube.x += (shift.x - prevShift.x) / MW; cube.y += (shift.y - prevShift.y) / MH; }
+  prevShift = shift;
+  if (Math.hypot(shift.x, shift.y) > 3) {
+    key = cur; prevShift = { x: 0, y: 0 };
+  }
+}
+
+// МЕНЮ: кнопки натискаються щипком
+let menuOpen = false, videoId = 'M7lc1UVf-VE', players = null, ytOn = false, lastSeen = 0;
+const link = document.getElementById('link');
+const boxes = document.querySelectorAll('.yt');
+
+function parseId(text) {
+  const m = text.match(/(?:v=|youtu\.be\/|shorts\/|live\/|embed\/)([\w-]{11})/);
+  return m && m[1];
+}
+
+function buttons() {
+  if (!menuOpen) return [{ text: 'МЕНЮ', x: 0.5, y: 0.86, run: () => menuOpen = true }];
+  return [
+    { text: ytOn ? 'Закрити YT' : 'YouTube', x: 0.14, y: 0.86, run: toggleYouTube },
+    { text: 'Пауза', x: 0.38, y: 0.86, run: pauseYouTube },
+    { text: 'Google', x: 0.62, y: 0.86, run: () => location.href = 'https://www.google.com' },
+    { text: 'Куб сюди', x: 0.86, y: 0.86, run: () => { cube.x = 0.5; cube.y = 0.5; menuOpen = false; } }
+  ];
+}
+
+function toggleYouTube() {
+  ytOn = !ytOn;
+  menuOpen = false;
+  boxes.forEach(b => b.style.display = ytOn ? 'block' : 'none');
+  placeYouTube();
+  if (players) { players.forEach(p => ytOn ? p.playVideo?.() : p.pauseVideo?.()); return; }
+  if (!ytOn) return;
+  window.onYouTubeIframeAPIReady = () => {
+    players = [0, 1].map(eye => new YT.Player('yt' + eye, {
+      videoId,
+      playerVars: { autoplay: 1, controls: 0, playsinline: 1, mute: eye },
+      events: { onReady: e => { if (ytOn) e.target.playVideo(); } }
+    }));
+  };
+  const tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.append(tag);
+}
+
+function pauseYouTube() {
+  if (!players || !ytOn) return;
+  const playing = players[0].getPlayerState?.() === 1;
+  players.forEach(p => playing ? p.pauseVideo?.() : p.playVideo?.());
+}
+
+// плеєр на кожне око, у верхній частині екрана
+function placeYouTube() {
+  const half = innerWidth / 2;
+  const scale = Math.min(half * 0.72 / 400, innerHeight * 0.55 / 225);
+  boxes.forEach((b, eye) => {
+    b.style.left = eye * half + (half - 400 * scale) / 2 + 'px';
+    b.style.top = '4px';
+    b.style.transform = `scale(${scale})`;
+  });
+}
+addEventListener('resize', placeYouTube);
+
 function loop(t) {
   requestAnimationFrame(loop);
   if (t - last > 50 && video.currentTime !== lastVideo) {
     last = t; lastVideo = video.currentTime;
-    target = tracker.detectForVideo(video, performance.now()).landmarks[0] || null;
+    const found = tracker.detectForVideo(video, performance.now()).landmarks[0];
+    // якщо руку загубили на мить, не прибираємо її одразу
+    if (found) { target = found; lastSeen = t; }
+    else if (t - lastSeen > 300) target = null;
   }
+  trackCamera();
   update();
   draw(t / 1000, pinch);
 }
@@ -80,7 +209,11 @@ function update() {
   if (!target) { hand = null; pinch = false; grab = null; return; }
   // плавно рухаємо скелет до нового положення
   hand = hand
-    ? hand.map((p, i) => ({ x: p.x + (target[i].x - p.x) * 0.5, y: p.y + (target[i].y - p.y) * 0.5 }))
+    ? hand.map((p, i) => {
+        // швидкий рух наздоганяємо одразу, дрібне тремтіння гасимо
+        const k = Math.min(1, 0.35 + Math.hypot(target[i].x - p.x, target[i].y - p.y) * 8);
+        return { x: p.x + (target[i].x - p.x) * k, y: p.y + (target[i].y - p.y) * k };
+      })
     : target;
   const ratio = video.videoHeight / video.videoWidth;
   const d = (a, b) => Math.hypot(a.x - b.x, (a.y - b.y) * ratio);
@@ -90,8 +223,11 @@ function update() {
   pinch = gap < palm * (was ? 0.5 : 0.33);
   const point = { x: (hand[4].x + hand[8].x) / 2, y: (hand[4].y + hand[8].y) / 2 };
   // взяти куб можна лише в момент щипка прямо на ньому
-  if (pinch && !was && d(point, cube) < 0.1)
-    grab = { x: cube.x - point.x, y: cube.y - point.y };
+  if (pinch && !was) {
+    const hit = buttons().find(b => Math.abs(point.x - b.x) < 0.11 && Math.abs(point.y - b.y) < 0.09);
+    if (hit) hit.run();
+    else if (d(point, cube) < 0.1) grab = { x: cube.x - point.x, y: cube.y - point.y };
+  }
   if (!pinch) grab = null;
   if (grab) { cube.x = point.x + grab.x; cube.y = point.y + grab.y; }
 }
@@ -123,6 +259,13 @@ function draw(a, pinch) {
       }
     }
     drawCube(left + cube.x * w, top + cube.y * h, w * 0.07, a, eye ? -1 : 1);
+    g.font = `${Math.round(w * 0.038)}px sans-serif`;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (const b of buttons()) {
+      const x = left + b.x * w, y = top + b.y * h;
+      g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(x - w * 0.11, y - h * 0.07, w * 0.22, h * 0.14);
+      g.fillStyle = '#fff'; g.fillText(b.text, x, y);
+    }
     g.restore();
   }
 }
