@@ -41,17 +41,18 @@ try { apikey.value = localStorage.ytKey || ''; } catch {}
 let tracker, target = null, hand = null, cursor = null, offset = null;
 let pinch = false, grab = null, last = 0, lastVideo = -1, lastSeen = 0;
 const cube = { x: 0.5, y: 0.55 };
-const menu = { x: 0.5, y: 0.9 };
-const kb = { x: 0.5, y: 0.68, s: 1 };   // клавіатура
+const menu = { x: 0.5, y: 0.87 };
+const kb = { x: 0.5, y: 0.67, s: 0.92 };   // клавіатура
 const limit = v => Math.max(0.5, Math.min(1.7, v));
 const yt  = { kind: 'yt',  x: 0.5, y: 0.33, s: 1, on: false, query: '', results: [], status: '', playing: false };
 const web = { kind: 'web', x: 0.5, y: 0.33, s: 1, on: false, query: '', results: [], status: '', lines: null, page: 0 };
-let menuOpen = false, typing = null, lang = 'uk', firstVideo = '';
+let battery = null, showCube = false, menuOpen = true, typing = null, lang = 'uk', firstVideo = '';
 const clamp = v => Math.max(-0.3, Math.min(1.3, v));
 
 btn.onclick = async () => {
   btn.disabled = true;
   firstVideo = parseId(link.value) || '';
+  navigator.getBattery?.().then(b => battery = b);
   try { localStorage.ytKey = apikey.value.trim(); } catch {}
   try {
     document.documentElement.requestFullscreen?.()
@@ -263,83 +264,90 @@ function windowUI(win, list) {
   const { w, h, top } = view();
   const W = w * 0.62 * win.s, H = W * 9 / 16, u = W / 400;
   const x = win.x * w - W / 2, y = top + win.y * h - H / 2;
-  const depth = 3 * win.s, accent = win === yt ? '#ff3b4e' : '#4c8dff';
+  const depth = 3 * win.s;
   const add = e => list.push({ depth, size: 16 * u, r: 9 * u, ...e });
   const playing = win === yt && yt.playing;
 
+  // зверху назва (за неї тягнути) і кнопка закриття
+  add({ x: x + 105 * u, y: y - 40 * u, w: 180 * u, h: 28 * u, color: '#2e2e30', r: 14 * u, text: win === yt ? 'YouTube' : 'Браузер', drag: win, pad: 6 * u });
+  add({ x: x + 292 * u, y: y - 40 * u, w: 28 * u, h: 28 * u, color: '#2e2e30', r: 14 * u, text: '✕', run: () => { win.on = false; if (win === yt) pauseVideo(false); } });
+
+  // сіра рамка навколо вмісту (саме відео лишається під нею видимим)
+  add({ x: x - 7 * u, y: y - 7 * u, w: W + 14 * u, h: H + 14 * u, line: 'rgba(110,110,114,0.95)', lw: 14 * u, color: 'rgba(0,0,0,0)', r: 16 * u });
   if (!playing) {
-    add({ x, y, w: W, h: H, color: 'rgba(18,20,28,0.94)', r: 16 * u, line: accent });
-    add({ x: x + 8 * u, y: y + 7 * u, w: 32 * u, h: 32 * u, color: accent, icon: win === yt ? 'video' : 'web' });
-    add({ x: x + 46 * u, y: y + 7 * u, w: W - 54 * u, h: 32 * u, color: '#2b2f3d', r: 16 * u, left: true,
-          ink: win.query ? '#fff' : '#9aa0b4',
-          text: win.query || (win === yt ? 'Пошук на YouTube' : 'Пошук у Вікіпедії'),
-          run: () => typing = win });
+    add({ x, y, w: W, h: H, color: '#fff', r: 10 * u });
     if (win === web && web.lines) {
-      web.lines.slice(web.page, web.page + 7).forEach((t, i) =>
-        add({ x: x + 8 * u, y: y + (44 + i * 22) * u, w: W - 54 * u, h: 22 * u, ink: '#e8eaf2', left: true, text: t }));
+      web.lines.slice(web.page, web.page + 8).forEach((t, i) =>
+        add({ x: x + 8 * u, y: y + (8 + i * 26) * u, w: W - 56 * u, h: 24 * u, ink: '#1c1c1e', left: true, text: t }));
       const step = n => web.page = Math.max(0, Math.min(web.lines.length - 1, web.page + n));
-      const side = (sy, text, color, run) => add({ x: x + W - 42 * u, y: y + sy * u, w: 34 * u, h: 46 * u, color, text, run });
-      side(46, '▲', accent, () => step(-6));
-      side(98, '▼', accent, () => step(6));
-      side(168, '↩', '#3a3f52', () => web.lines = null);
+      add({ x: x + W - 40 * u, y: y + 12 * u, w: 32 * u, h: 90 * u, color: '#d5d5da', ink: '#000', r: 16 * u, text: '▲', run: () => step(-6) });
+      add({ x: x + W - 40 * u, y: y + 118 * u, w: 32 * u, h: 90 * u, color: '#d5d5da', ink: '#000', r: 16 * u, text: '▼', run: () => step(6) });
+    } else if (win.results.length) {
+      win.results.forEach((r, i) =>
+        add({ x: x + 10 * u, y: y + (10 + i * 52) * u, w: W - 20 * u, h: 45 * u, color: '#f0f0f3', ink: '#1c1c1e', left: true, text: r.title, run: r.run }));
     } else {
-      win.results.forEach((r, i) => {
-        const ry = y + (46 + i * 43) * u;
-        add({ x: x + 8 * u, y: ry, w: W - 16 * u, h: 38 * u, color: '#242836', run: r.run });
-        add({ x: x + 14 * u, y: ry + 7 * u, w: 24 * u, h: 24 * u, color: accent, r: 12 * u, text: String(i + 1), size: 13 * u });
-        add({ x: x + 44 * u, y: ry, w: W - 56 * u, h: 38 * u, left: true, text: r.title, size: 15 * u });
-      });
+      add({ x, y: y + 80 * u, w: W, h: 40 * u, ink: '#1c1c1e', size: 30 * u, text: win === yt ? 'YouTube' : 'Вікіпедія' });
+      add({ x, y: y + 130 * u, w: W, h: 24 * u, ink: '#8a8a90', size: 14 * u, text: 'Щипніть пошук унизу' });
     }
-    if (win.status) add({ x: x + 8 * u, y: y + H - 34 * u, w: W - 16 * u, h: 28 * u, color: '#ffcc66', ink: '#000', size: 14 * u, text: win.status });
+    if (win.status) add({ x: x + 8 * u, y: y + H - 34 * u, w: W - 16 * u, h: 28 * u, color: '#ffd873', ink: '#000', size: 13 * u, text: win.status });
   }
 
-  // панель під вікном: смужка для перетягування і кнопки
-  const by = y + H + 8 * u, bh = 30 * u;
-  add({ x: x + 70 * u, y: by + 9 * u, w: playing ? 150 * u : 260 * u, h: 12 * u, color: '#fff', r: 6 * u, drag: win, pad: 12 * u });
-  if (playing) {
-    add({ x: x + 236 * u, y: by, w: 38 * u, h: bh, color: '#2b2f3d', r: 15 * u, icon: 'pause', run: () => pauseVideo(true) });
-    add({ x: x + 282 * u, y: by, w: 52 * u, h: bh, color: '#2b2f3d', r: 15 * u, text: '🔍', run: () => typing = yt });
-  }
-  add({ x: x + 14 * u, y: by, w: 38 * u, h: bh, color: '#e5484d', r: 15 * u, text: '✕', run: () => { win.on = false; if (win === yt) pauseVideo(false); } });
-  corner(list, x + W - 26 * u, by + 2 * u, 30 * u, win, w * 0.62);
+  // знизу: назад, оновити або пауза, пошук
+  const by = y + H + 14 * u, bh = 32 * u;
+  const tool = (tx, extra) => add({ x: x + tx * u, y: by, w: 34 * u, h: bh, color: '#2e2e30', r: 16 * u, ...extra });
+  tool(0, { text: '‹', size: 24 * u, run: () => { if (playing) { pauseVideo(false); yt.playing = false; } else if (win === web) web.lines = null; } });
+  tool(38, playing ? { icon: 'pause', run: () => pauseVideo(true) } : { text: '⟳', size: 20 * u, run: () => search(win) });
+  add({ x: x + 80 * u, y: by, w: 290 * u, h: bh, color: '#2e2e30', r: 16 * u, left: true, size: 14 * u,
+        ink: win.query ? '#fff' : '#a0a0a6', text: '🔍  ' + (win.query || 'Пошук'), run: () => typing = win });
+  corner(list, x + W - 22 * u, by + 4 * u, 30 * u, win, w * 0.62);
 }
 
 function keyboardUI(list) {
   const { w, h, top } = view();
   const base = w * 0.94, W = base * kb.s, u = W / 400;
   const x = kb.x * w - W / 2, y = top + kb.y * h - 100 * u;
-  const add = e => list.push({ depth: 3 * kb.s, size: 17 * u, r: 7 * u, ...e });
-  const key = (kx, ky, kw, text, color = '#2f3447', label = text) =>
-    add({ x: x + kx * u, y: y + ky * u, w: (kw - 3) * u, h: 31 * u, color, text: label, run: () => press(text) });
-  add({ x, y, w: W, h: 182 * u, color: 'rgba(18,20,28,0.95)', r: 16 * u, line: '#4c8dff' });
-  add({ x: x + 8 * u, y: y + 6 * u, w: W - 16 * u, h: 30 * u, color: '#fff', ink: '#111', r: 15 * u, left: true, text: typing.query + '|' });
-  const rows = KEYS[lang], kw = 386 / rows[0].length;
+  const add = e => list.push({ depth: 3 * kb.s, size: 16 * u, r: 6 * u, ...e });
+  const key = (kx, ky, kw, text, label = text, color = '#48484a', ink = '#fff') =>
+    add({ x: x + kx * u, y: y + ky * u, w: (kw - 3) * u, h: 31 * u, color, ink, text: label, run: () => press(text) });
+  add({ x, y, w: W, h: 182 * u, color: '#2c2c2e', r: 18 * u });
+  add({ x: x + 8 * u, y: y + 6 * u, w: W - 16 * u, h: 30 * u, color: '#1f1f21', r: 9 * u, left: true,
+        ink: typing.query ? '#fff' : '#8e8e93', text: typing.query ? typing.query + '|' : 'Запит...' });
+  const rows = KEYS[lang], kw = 350 / rows[0].length;
   rows.forEach((row, r) => [...row].forEach((ch, i) =>
     key(8 + (rows[0].length - row.length) * kw / 2 + i * kw, 42 + r * 34, kw, ch)));
-  key(8, 144, 56, 'мова', '#4a5068', lang === 'uk' ? 'EN' : 'УКР');
-  key(64, 144, 140, 'пробіл');
-  key(204, 144, 52, '⌫', '#4a5068');
-  key(256, 144, 94, 'Знайти', '#2f7bf6');
-  key(350, 144, 45, '✕', '#e5484d');
-  add({ x: x + 90 * u, y: y + 190 * u, w: 220 * u, h: 12 * u, color: '#fff', r: 6 * u, drag: kb, pad: 10 * u });
+  key(361, 42, 34, '⌫', '⌫', '#3a3a3c');
+  key(361, 76, 34, 'Знайти', '↵', '#e5e5ea', '#000');
+  key(361, 110, 34, '✕', '✕', '#3a3a3c');
+  key(8, 144, 50, 'мова', lang === 'uk' ? 'EN' : 'УК', '#3a3a3c');
+  key(58, 144, 337, 'пробіл', '');
+  add({ x: x + 100 * u, y: y + 190 * u, w: 200 * u, h: 10 * u, color: '#fff', r: 5 * u, drag: kb, pad: 10 * u });
   corner(list, x + W - 28 * u, y + 184 * u, 28 * u, kb, base);
 }
 
 function dockUI(list) {
   const { w, h, top } = view();
-  const x = menu.x * w, y = top + menu.y * h, s = w * 0.095;
-  list.push({ x: x - w * 0.18, y: y - h * 0.025, w: w * 0.36, h: h * 0.05, color: '#fff', round: true, drag: menu, pad: 10, depth: 3 });
+  const x = menu.x * w, y = top + menu.y * h, s = w * 0.1, gap = s * 0.14;
+  // біла смужка: щипок ховає або показує панель, перетягування пересуває
+  list.push({ x: x - w * 0.16, y: y + s * 0.2, w: w * 0.32, h: s * 0.16, color: '#fff', round: true, drag: menu, pad: 8, depth: 3 });
   if (!menuOpen) return;
-  const open = win => { win.on = !win.on; menuOpen = false;
-    if (win.on) { win.x = 0.5; win.y = 0.33; }
+  const open = win => {
+    win.on = !win.on;
+    if (win.on) { win.x = 0.5; win.y = 0.36; }
     if (win === yt) {
       if (!yt.on) pauseVideo(false);
       else if (firstVideo) { play(firstVideo); firstVideo = ''; }
-    } };
-  [['video', () => open(yt)], ['web', () => open(web)],
-   ['home', () => { cube.x = 0.5; cube.y = 0.55; menu.x = 0.5; menu.y = 0.9; yt.x = web.x = 0.5; yt.y = web.y = 0.33; menuOpen = false; }]
-  ].forEach(([name, run], i) =>
-    list.push({ x: x + (i - 1) * s * 1.3 - s / 2, y: y - h * 0.05 - s, w: s, h: s, icon: name, run, depth: 3 }));
+    }
+  };
+  const tiles = [['video', () => open(yt)], ['web', () => open(web)], ['cube', () => showCube = !showCube],
+    ['home', () => { cube.x = 0.5; cube.y = 0.55; menu.x = 0.5; menu.y = 0.87; yt.x = web.x = 0.5; yt.y = web.y = 0.36; }]];
+  const clockW = s * 1.25, total = clockW + tiles.length * (s + gap) + gap * 2;
+  const left = x - total / 2, ty = y - s;
+  list.push({ x: left, y: ty - gap, w: total, h: s + gap * 2, color: 'rgba(58,58,60,0.95)', r: s * 0.28, depth: 3 });
+  const clock = new Date().toLocaleTimeString('uk', { hour: '2-digit', minute: '2-digit' });
+  list.push({ x: left + gap, y: ty, w: clockW, h: s * 0.62, text: clock, size: s * 0.34, depth: 3 });
+  if (battery) list.push({ x: left + gap, y: ty + s * 0.56, w: clockW, h: s * 0.4, text: Math.round(battery.level * 100) + '%', size: s * 0.24, ink: '#c7c7cc', depth: 3 });
+  tiles.forEach(([name, run], i) =>
+    list.push({ x: left + clockW + gap * 2 + i * (s + gap), y: ty, w: s, h: s, icon: name, run, depth: 3 }));
 }
 
 function ui() {
@@ -401,7 +409,7 @@ function update() {
     if (hit?.resize) grab = { obj: hit.resize, base: hit.base, s: hit.resize.s, start: { ...cursor } };
     else if (hit?.drag) grab = { obj: hit.drag, x: hit.drag.x - cursor.x, y: hit.drag.y - cursor.y, start: { ...cursor }, moved: false };
     else if (hit) hit.run?.();
-    else if (!typing && d(cursor, cube) < 0.1) grab = { obj: cube, x: cube.x - cursor.x, y: cube.y - cursor.y, start: { ...cursor }, moved: true };
+    else if (showCube && !typing && d(cursor, cube) < 0.1) grab = { obj: cube, x: cube.x - cursor.x, y: cube.y - cursor.y, start: { ...cursor }, moved: true };
   }
   if (grab?.base && pinch) {
     // центр вікна нерухомий, тому кут зсувається на половину приросту ширини
@@ -443,7 +451,7 @@ function draw(a) {
     const left = eye * w;
     g.save(); g.beginPath(); g.rect(left, 0, w, c.height); g.clip();
     g.drawImage(video, left, top, w, h);
-    drawCube(left + cube.x * w, top + cube.y * h, w * 0.07, a, eye ? -1 : 1);
+    if (showCube) drawCube(left + cube.x * w, top + cube.y * h, w * 0.07, a, eye ? -1 : 1);
     g.restore();
 
     o.save(); o.beginPath(); o.rect(left, 0, w, innerHeight); o.clip();
@@ -457,7 +465,7 @@ function draw(a) {
         if (e.color) {
           o.fillStyle = e.color;
           o.beginPath(); o.roundRect(x, e.y, e.w, e.h, e.round ? e.h / 2 : e.r || 4); o.fill();
-          if (e.line) { o.strokeStyle = e.line; o.lineWidth = 1.5; o.stroke(); }
+          if (e.line) { o.strokeStyle = e.line; o.lineWidth = e.lw || 1.5; o.stroke(); }
         }
         if (e.icon) icon(e.icon, x + e.w / 2, e.y + e.h / 2, Math.min(e.w, e.h));
       }
@@ -468,9 +476,24 @@ function draw(a) {
         o.fillText(fit(e.text, e.w - 4), e.left ? x + 4 : x + e.w / 2, e.y + e.h / 2);
       }
     }
+    drawLens(left, w, h, top);
     if (hand) drawHand(left, w, h, top);
     o.restore();
   }
+}
+
+// округле вікно огляду, як крізь лінзу: все поза ним чорне
+function drawLens(left, w, h, top) {
+  const x0 = left + w * 0.02, x1 = left + w * 0.98;
+  const y0 = Math.max(4, top), y1 = Math.min(innerHeight - 4, top + h), bx = w * 0.03, by = (y1 - y0) * 0.07;
+  o.fillStyle = '#000'; o.beginPath();
+  o.rect(left, 0, w, innerHeight);
+  o.moveTo(x0 + bx, y0 + by);
+  o.quadraticCurveTo((x0 + x1) / 2, y0 - by, x1 - bx, y0 + by);
+  o.quadraticCurveTo(x1 + bx, (y0 + y1) / 2, x1 - bx, y1 - by);
+  o.quadraticCurveTo((x0 + x1) / 2, y1 + by, x0 + bx, y1 - by);
+  o.quadraticCurveTo(x0 - bx, (y0 + y1) / 2, x0 + bx, y0 + by);
+  o.fill('evenodd');
 }
 
 function drawHand(left, w, h, top) {
@@ -486,8 +509,10 @@ function drawHand(left, w, h, top) {
   o.strokeStyle = '#000'; o.lineWidth = 2; o.stroke();
 }
 
+function g_dot(x, y, r) { o.moveTo(x + r, y); o.arc(x, y, r, 0, 7); o.fill(); o.beginPath(); }
+
 function icon(name, x, y, s) {
-  o.fillStyle = { video: '#d22', web: '#27c', pause: '#555', home: '#283' }[name];
+  o.fillStyle = { video: '#ff1744', web: '#3f22c4', pause: '#48484a', home: '#f0a72c', cube: '#687192' }[name];
   o.beginPath(); o.roundRect(x - s / 2, y - s / 2, s, s, s * 0.25); o.fill();
   o.fillStyle = o.strokeStyle = '#fff'; o.lineWidth = s * 0.07;
   o.beginPath();
@@ -496,6 +521,9 @@ function icon(name, x, y, s) {
     o.arc(x, y, s * 0.3, 0, 7);
     o.moveTo(x + s * 0.14, y); o.ellipse(x, y, s * 0.14, s * 0.3, 0, 0, 7);
     o.moveTo(x - s * 0.3, y); o.lineTo(x + s * 0.3, y); o.stroke();
+  }
+  if (name === 'cube') {
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) g_dot(x + i * s * 0.22, y + j * s * 0.22, s * 0.065);
   }
   if (name === 'pause') { o.fillRect(x - s * 0.2, y - s * 0.22, s * 0.13, s * 0.44); o.fillRect(x + s * 0.07, y - s * 0.22, s * 0.13, s * 0.44); }
   if (name === 'home') { o.moveTo(x - s * 0.3, y); o.lineTo(x, y - s * 0.28); o.lineTo(x + s * 0.3, y); o.stroke(); o.fillRect(x - s * 0.18, y, s * 0.36, s * 0.26); }
