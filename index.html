@@ -28,7 +28,9 @@ const video = document.createElement('video');
 video.muted = true; video.playsInline = true;
 const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 let tracker, hand = null, last = 0, lastVideo = -1;
-const cube = { x: 0.5, y: 0.5 };   // позиція в кадрі, 0..1
+const cube = { x: 0.5, y: 0.4 };   // позиція в кадрі, 0..1
+const menu = { x: 0.5, y: 0.84 };  // смужка меню, теж стоїть у просторі
+const clamp = v => Math.max(-0.3, Math.min(1.3, v));
 
 btn.onclick = async () => {
   btn.disabled = true;
@@ -127,7 +129,11 @@ function trackCamera() {
     skip = { x0: Math.min(...xs) - 4, x1: Math.max(...xs) + 4, y0: Math.min(...ys) - 4, y1: Math.max(...ys) + 4 };
   }
   const shift = findShift(key, cur, skip);
-  if (!grab) { cube.x += (shift.x - prevShift.x) / MW; cube.y += (shift.y - prevShift.y) / MH; }
+  for (const o of [cube, menu])
+    if (grab?.obj !== o) {
+      o.x = clamp(o.x + (shift.x - prevShift.x) / MW);
+      o.y = clamp(o.y + (shift.y - prevShift.y) / MH);
+    }
   prevShift = shift;
   if (Math.hypot(shift.x, shift.y) > 3) {
     key = cur; prevShift = { x: 0, y: 0 };
@@ -144,13 +150,15 @@ function parseId(text) {
   return m && m[1];
 }
 
+// кнопки відкриваються над смужкою і рухаються разом з нею
 function buttons() {
-  if (!menuOpen) return [{ text: 'МЕНЮ', x: 0.5, y: 0.86, run: () => menuOpen = true }];
+  if (!menuOpen) return [];
+  const at = (dx, dy, text, run) => ({ text, run, x: menu.x + dx, y: menu.y + dy });
   return [
-    { text: ytOn ? 'Закрити YT' : 'YouTube', x: 0.14, y: 0.86, run: toggleYouTube },
-    { text: 'Пауза', x: 0.38, y: 0.86, run: pauseYouTube },
-    { text: 'Google', x: 0.62, y: 0.86, run: () => location.href = 'https://www.google.com' },
-    { text: 'Куб сюди', x: 0.86, y: 0.86, run: () => { cube.x = 0.5; cube.y = 0.5; menuOpen = false; } }
+    at(-0.12, -0.31, ytOn ? 'Закрити YT' : 'YouTube', toggleYouTube),
+    at(0.12, -0.31, 'Пауза', pauseYouTube),
+    at(-0.12, -0.16, 'Google', () => location.href = 'https://www.google.com'),
+    at(0.12, -0.16, 'Куб сюди', () => { cube.x = 0.5; cube.y = 0.4; menuOpen = false; })
   ];
 }
 
@@ -224,12 +232,21 @@ function update() {
   const point = { x: (hand[4].x + hand[8].x) / 2, y: (hand[4].y + hand[8].y) / 2 };
   // взяти куб можна лише в момент щипка прямо на ньому
   if (pinch && !was) {
-    const hit = buttons().find(b => Math.abs(point.x - b.x) < 0.11 && Math.abs(point.y - b.y) < 0.09);
+    const hit = buttons().find(b => Math.abs(point.x - b.x) < 0.11 && Math.abs(point.y - b.y) < 0.07);
+    const onMenu = Math.abs(point.x - menu.x) < 0.18 && Math.abs(point.y - menu.y) < 0.08;
+    const obj = onMenu ? menu : d(point, cube) < 0.1 ? cube : null;
     if (hit) hit.run();
-    else if (d(point, cube) < 0.1) grab = { x: cube.x - point.x, y: cube.y - point.y };
+    else if (obj) grab = { obj, x: obj.x - point.x, y: obj.y - point.y, start: { ...point }, moved: false };
   }
-  if (!pinch) grab = null;
-  if (grab) { cube.x = point.x + grab.x; cube.y = point.y + grab.y; }
+  if (grab && pinch) {
+    if (d(point, grab.start) > 0.05) grab.moved = true;
+    if (grab.obj === cube || grab.moved) { grab.obj.x = point.x + grab.x; grab.obj.y = point.y + grab.y; }
+  }
+  // стиснув і відпустив на смужці без перетягування: відкрити або закрити
+  if (!pinch) {
+    if (grab && grab.obj === menu && !grab.moved) menuOpen = !menuOpen;
+    grab = null;
+  }
 }
 
 function draw(a, pinch) {
@@ -261,10 +278,22 @@ function draw(a, pinch) {
     drawCube(left + cube.x * w, top + cube.y * h, w * 0.07, a, eye ? -1 : 1);
     g.font = `${Math.round(w * 0.038)}px sans-serif`;
     g.textAlign = 'center'; g.textBaseline = 'middle';
-    for (const b of buttons()) {
-      const x = left + b.x * w, y = top + b.y * h;
-      g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(x - w * 0.11, y - h * 0.07, w * 0.22, h * 0.14);
-      g.fillStyle = '#fff'; g.fillText(b.text, x, y);
+    const depth = eye ? -3 : 3;
+    const plate = (o, bw, bh, color, text) => {
+      const x = left + o.x * w + depth - w * bw / 2, y = top + o.y * h - h * bh / 2;
+      g.fillStyle = '#063'; g.fillRect(x + 5, y + 5, w * bw, h * bh);      // товщина
+      g.fillStyle = color; g.fillRect(x, y, w * bw, h * bh);
+      g.strokeStyle = '#0f0'; g.lineWidth = 2; g.strokeRect(x, y, w * bw, h * bh);
+      g.fillStyle = '#fff'; g.fillText(text, x + w * bw / 2, y + h * bh / 2);
+    };
+    plate(menu, 0.36, 0.09, 'rgba(0,80,40,0.85)', 'МЕНЮ');
+    for (const b of buttons()) plate(b, 0.22, 0.13, 'rgba(0,0,0,0.75)', b.text);
+    // точка між великим і вказівним пальцями
+    if (hand) {
+      g.beginPath();
+      g.arc(left + (hand[4].x + hand[8].x) / 2 * w, top + (hand[4].y + hand[8].y) / 2 * h, pinch ? 9 : 7, 0, 7);
+      g.fillStyle = pinch ? '#f00' : '#fff'; g.fill();
+      g.strokeStyle = '#000'; g.lineWidth = 2; g.stroke();
     }
     g.restore();
   }
